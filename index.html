@@ -1464,23 +1464,35 @@ function loadBand(){
   const O=window.OfflineAudioContext||window.webkitOfflineAudioContext,got=x=>{
    // Decoders differ in how much silence they leave in front: the first loud sample is a marker.
    const c=x.getChannelData(0);let i=0;while(i<c.length&&abs(c[i])<.45)i++;
-   band.shift=i/x.sampleRate-d.mark-.0004;band.buf=x;if(band.want)startBand(.05)
+   band.shift=i/x.sampleRate-d.mark-.0004;if(abs(band.shift)>.2)band.shift=0;band.buf=x;if(band.want)startBand(.05)
   };
-  const p=new O(1,1,44100).decodeAudioData(u.buffer,got,()=>{});if(p&&p.catch)p.catch(()=>{})
- }catch{}
+  const bad=e=>console.warn('band file',e),p=new O(1,1,44100).decodeAudioData(u.buffer,got,bad);if(p&&p.catch)p.catch(()=>{})
+ }catch(e){console.warn('band file',e)}
 }
 function wireBand(){
- const d=band.data,out=band.out=ac.createGain();out.gain.value=BAND_LEVEL;out.connect(amp);
- // The small club they all play in.
- const sr=band.buf.sampleRate,src=band.buf.getChannelData(0),len=floor(d.ir[0][1]*sr),ir=ac.createBuffer(2,len,sr);
- for(let c=0;c<2;c++){const a=round((d.ir[c][0]+band.shift)*sr),q=ir.getChannelData(c);for(let i=0;i<len;i++)q[i]=(src[a+i]||0)*d.irGain}
- const room=ac.createConvolver();room.normalize=false;room.buffer=ir;room.connect(out);
+ const d=band.data,out=ac.createGain();out.gain.value=BAND_LEVEL;out.connect(amp);
+ // The small club they all play in. A convolver refuses a buffer that is not at the device's own rate (48000 on most phones,
+ // while the recordings are 44100), so the echo is resampled to whatever this device uses. Without it the band still plays.
+ let room=null;
+ try{
+  const from=band.buf.sampleRate,to=ac.sampleRate,k=from/to,src=band.buf.getChannelData(0),len=floor(d.ir[0][1]*to),ir=ac.createBuffer(2,len,to);
+  for(let c=0;c<2;c++){
+   const a=round((d.ir[c][0]+band.shift)*from),z=a+floor(d.ir[c][1]*from),q=ir.getChannelData(c),at=n=>n<a||n>=z?0:src[n]||0;
+   for(let i=0;i<len;i++){
+    const p=a+i*k,n=floor(p),f=p-n,y0=at(n-1),y1=at(n),y2=at(n+1),y3=at(n+2);
+    q[i]=(y1+f*.5*(y2-y0+f*(2*y0-5*y1+4*y2-y3+f*(3*(y1-y2)+y3-y0))))*d.irGain*k
+   }
+  }
+  room=ac.createConvolver();room.normalize=false;room.buffer=ir;room.connect(out)
+ }catch(e){room=null;console.warn('band room',e)}
  // bass, piano, snare, hi-hat: where they stand and how much of the room they get
  band.strips=[[-.05,.17],[-.38,.34],[.2,.36],[.4,.3]].map(([x,w])=>{
-  const g=ac.createGain(),send=ac.createGain();send.gain.value=w;g.connect(send);send.connect(room);
+  const g=ac.createGain();
+  if(room){const send=ac.createGain();send.gain.value=w;g.connect(send);send.connect(room)}
   if(ac.createStereoPanner){const p=ac.createStereoPanner();p.pan.value=x;g.connect(p);p.connect(out)}else g.connect(out);
   return g
- })
+ });
+ band.out=out
 }
 function startBand(delay=.06){
  if(muted||!ac||band.on||!bandPlays())return;
@@ -1499,7 +1511,7 @@ function startBand(delay=.06){
    i=E.findIndex(e=>e[0]>=at-lap*d.len-.08);if(i<0){i=0;lap++}
   }
   Object.assign(band,{on:true,from:at,t0:ac.currentTime+delay,i,lap});playBand()
- }catch{band.on=false}
+ }catch(e){band.on=false;console.warn('band',e)}
 }
 function playBand(){
  if(!band.on)return;
@@ -1975,7 +1987,7 @@ function render(){
  ctx.restore()
 }
 function loop(t){
- if(band.on)playBand();
+ if(band.on)try{playBand()}catch(e){band.on=false;console.warn('band',e)}
  if(!paused&&phase!=='done'){
   // Integrate elapsed time in short steps even when the display skips frames.
   // Preserve one visible frame at each impact.
