@@ -1400,12 +1400,18 @@ function impact(p,f){
  ctx.restore()
 }
 
-let ac=null,master,noiseBuf,muted=false,lastRub=0,held=[];
-try{muted=localStorage.getItem('carve-figurine-silent')==='1'}catch{}
+let ac=null,amp,master,noiseBuf,muted=false,lastRub=0,held=[],woke=0;
+const FX_LEVEL=1.5;
+// The old key remembered a mute from before there was any music. It is dropped once, so nobody meets the band on mute.
+try{muted=localStorage.getItem('belittle.silent')==='1';localStorage.removeItem('carve-figurine-silent')}catch{}
 function audio(){
  if(muted)return;
  try{
-  if(!ac){ac=new (window.AudioContext||window.webkitAudioContext)();ac.onstatechange=letOut;master=ac.createGain();master.gain.value=.62;master.connect(ac.destination);
+  if(!ac){ac=new (window.AudioContext||window.webkitAudioContext)();ac.onstatechange=letOut;
+   // Loud enough for a phone speaker. Effects and band share one limiter, so together they never crackle.
+   amp=ac.createDynamicsCompressor();amp.threshold.value=-2;amp.knee.value=2;amp.ratio.value=20;amp.attack.value=.002;amp.release.value=.12;
+   const post=ac.createGain();post.gain.value=.86;amp.connect(post);post.connect(ac.destination);
+   master=ac.createGain();master.gain.value=FX_LEVEL;master.connect(amp);
    noiseBuf=ac.createBuffer(1,ac.sampleRate*.6,ac.sampleRate);let data=noiseBuf.getChannelData(0);for(let k=0;k<data.length;k++)data[k]=Math.random()*2-1}
   if(ac.state!=='running')ac.resume().catch(()=>{})
  }catch{ac=null}
@@ -1414,10 +1420,22 @@ function audio(){
 // or the whole first stroke would go off as a single bang.
 function letOut(){
  if(ac?.state!=='running')return;
+ woke=0;
  const w=performance.now(),h=held;held=[];
  for(const [at,a] of h)if(w-at<150)sound(...a)
 }
-for(const evt of ['pointerup','touchend'])window.addEventListener(evt,()=>{if(ac&&ac.state!=='running')audio()},{capture:true,passive:true});
+function wake(){
+ if(!ac||muted||ac.state==='running'){woke=0;return}
+ const w=performance.now();
+ if(!woke)woke=w;
+ else if(w-woke>1200){
+  // Asked a while ago and still dead (a call or another app took the speaker): throw it away and build a new one.
+  const old=ac;stopBand(0);old.onstatechange=null;ac=null;band.out=null;held=[];woke=0;
+  try{old.close().catch(()=>{})}catch{}
+ }
+ audio();startBand(.1)
+}
+for(const evt of ['pointerup','touchend','click','keydown'])window.addEventListener(evt,wake,{capture:true,passive:true});
 function sound(f,end,len,gain,wave='sine',delay=0,q=1,atk=.008){
  if(!ac||muted||paused)return;
  if(ac.state!=='running'){const w=performance.now();held=held.filter(h=>w-h[0]<150);held.push([w,[...arguments]]);return}
@@ -1434,8 +1452,9 @@ function sound(f,end,len,gain,wave='sine',delay=0,q=1,atk=.008){
 }
 // ── The band. Cool jazz played note by note from recorded instruments; every dodge chips a few more notes off it.
 // It walks on while you carve, stops dead while the world throws, and picks up again after the smirk.
-const band={data:null,buf:null,out:null,strips:[],on:false,want:false,i:0,lap:0,from:0,t0:0,pos:0,live:[]};
-const BAND_LEVEL=.64,bandPlays=()=>!paused&&remaining&&(phase==='ready'||phase==='rest'||phase==='turn');
+// pos 96 is the top of the tune with everybody in. Its bare-bass opening is skipped: a phone speaker hardly plays bass, so it passed for silence.
+const band={data:null,buf:null,out:null,strips:[],on:false,want:false,i:0,lap:0,from:0,t0:0,pos:96,live:[]};
+const BAND_LEVEL=1.8,bandPlays=()=>!paused&&remaining&&(phase==='ready'||phase==='rest'||phase==='turn');
 function loadBand(){
  const box=$('band');if(!box||band.data)return;
  try{
@@ -1451,7 +1470,7 @@ function loadBand(){
  }catch{}
 }
 function wireBand(){
- const d=band.data,out=band.out=ac.createGain();out.gain.value=BAND_LEVEL;out.connect(ac.destination);
+ const d=band.data,out=band.out=ac.createGain();out.gain.value=BAND_LEVEL;out.connect(amp);
  // The small club they all play in.
  const sr=band.buf.sampleRate,src=band.buf.getChannelData(0),len=floor(d.ir[0][1]*sr),ir=ac.createBuffer(2,len,sr);
  for(let c=0;c<2;c++){const a=round((d.ir[c][0]+band.shift)*sr),q=ir.getChannelData(c);for(let i=0;i<len;i++)q[i]=(src[a+i]||0)*d.irGain}
@@ -1510,9 +1529,9 @@ function stopBand(fade=.05){
 // Leaving the page freezes the audio clock, so cut the wire: nothing half-faded comes back with it.
 function dropBand(){stopBand(0);try{band.out?.disconnect()}catch{}band.out=null}
 function buzz(p){try{if(!paused&&!document.hidden&&navigator.vibrate)navigator.vibrate(p)}catch{}}
-function hush(){stopBand(.03);if(ac){master.disconnect();master=ac.createGain();master.gain.value=.62;master.connect(ac.destination)}}
+function hush(){stopBand(.03);if(ac){master.disconnect();master=ac.createGain();master.gain.value=FX_LEVEL;master.connect(amp)}}
 function updateAudio(){$('mute').setAttribute('aria-pressed',String(muted));$('mute').setAttribute('aria-label',t(muted?'unmute':'mute'))}
-function toggleMute(){muted=!muted;try{localStorage.setItem('carve-figurine-silent',muted?'1':'0')}catch{}updateAudio();if(muted)hush();else{audio();sound(2400,1700,.04,.09,'noise',0,3,.001);startBand(.25)}}
+function toggleMute(){muted=!muted;try{localStorage.setItem('belittle.silent',muted?'1':'0')}catch{}updateAudio();if(muted)hush();else{audio();sound(2400,1700,.04,.09,'noise',0,3,.001);startBand(.25)}}
 // Korean, English, Japanese, Simplified Chinese and Traditional Chinese, as in the other arcade games.
 const LANGS=['ko','en','ja','zh-Hans','zh-Hant'],LANG_NAMES=['한국어','English','日本語','简体中文','繁體中文'],LANG_KEY='belittle.language';
 const MESSAGES={
