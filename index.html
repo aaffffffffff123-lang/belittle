@@ -85,6 +85,7 @@ h1.typed{width:auto!important;line-height:1.05}
 #help{font-size:clamp(14px,1.85vh,19px);font-weight:600;color:#f5f2df;letter-spacing:-.036em;text-shadow:0 1px 5px #18302e;white-space:nowrap}
 #help i{font-style:normal;margin:0 .45em;color:#ffda7c}
 #remark{position:absolute;transform:translate(-50%,-50%) rotate(var(--lean));isolation:isolate;pointer-events:none;white-space:pre;text-align:center;font-size:clamp(19px,3.1vh,30px);font-weight:900;line-height:1.12;letter-spacing:-.05em;padding:.48em .92em .55em;color:#34261f;background:#fff4d7;border:2px solid #34261f;border-radius:46% 49% 45% 48% / 54% 48% 54% 47%;filter:drop-shadow(0 3px 1px #12271e75);animation:snicker .31s ease-out both}
+#remark{z-index:1}#remark.late{animation:snicker .31s ease-out .45s both}
 #remark:before,#remark:after{content:"";position:absolute;top:94%;left:var(--tail);height:.54em;width:.7em;background:#34261f;clip-path:polygon(0 0,100% 0,36% 100%)}
 #remark:after{top:89%;background:#fff4d7}
 @keyframes snicker{0%{scale:.45;opacity:0}40%{scale:1.14;opacity:1}70%{scale:.96}100%{scale:1}}
@@ -97,7 +98,7 @@ h1.typed{width:auto!important;line-height:1.05}
 
 #ending{padding-bottom:5vh}
 @media(max-aspect-ratio:4/5){#status{top:11.8%}#cta{bottom:5.2%}}
-@media(max-height:520px) and (orientation:landscape){#cta{bottom:6%;right:3%;width:26%;gap:10px}#help{font-size:13px;white-space:normal}#help i{display:block;height:4px;font-size:0}#cta button{font-size:15px;min-width:auto;padding:10px 14px}#ending{gap:6px}}
+@media(max-height:520px) and (orientation:landscape){#cta{bottom:6%;right:3%;width:26%;gap:10px}#help{font-size:13px;white-space:normal}#help i{display:block;height:4px;font-size:0}#cta button{font-size:15px;min-width:auto;padding:10px 14px}#ending{gap:6px;align-items:center;padding:0 0 6% 71%}}
 @media(max-width:357px){#help{font-size:13px}#cta{bottom:4%}}
 
 </style>
@@ -1450,6 +1451,7 @@ const MESSAGES={
  language:['언어','Language','言語','语言','語言'],
  automatic:['자동','Automatic','自動','自动','自動'],
  arcade:['혐규오락실','Hyeomgyu Arcade','ヒョムギュのゲーセン','Hyeomgyu 游戏厅','Hyeomgyu 電玩遊樂場'],
+ punch:['뻥임ㅋ','jk lol','なんちゃってw','骗你的 哈','騙你的 哈'],
  arcadeLink:['혐규오락실 — 다른 게임 하러 가기','Play other games at Hyeomgyu Arcade','ヒョムギュのゲーセンで他のゲームを遊ぶ','去 Hyeomgyu 游戏厅玩其他游戏','到 Hyeomgyu 電玩遊樂場玩其他遊戲']
 };
 let langChoice='auto',langColumn=0;
@@ -1529,26 +1531,36 @@ function timeUp(){
  if(grab)release();
  if(phase==='ready'&&remaining)launch()
 }
+function rubbleLine(){
+ // Above the middle of the pile, the tail pointing down into it. Stray pieces that rolled away are ignored.
+ const b=$('remark'),bw=b.offsetWidth||90,bh=b.offsetHeight||60,pts=shards.map(s=>{const q=space(s.p);return {x:q.x,y:q.y-s.r*S}}).sort((p,q)=>p.x-q.x);
+ const n=pts.length,a=pts[floor(n*.12)].x,z=pts[min(n-1,floor(n*.88))].x,mid=pts[floor(n/2)].x;
+ let top=Infinity;for(const p of pts)if(p.x>=a&&p.x<=z)top=min(top,p.y);
+ const x=clamp(mid+bw*.3,bw*.56+6,W-bw*.56-6),y=clamp(top-bh*.62,H*(portrait?.2:.13)+bh*.5,H*.75);
+ b.style.left=x+'px';b.style.top=y+'px';
+ b.style.setProperty('--lean','-4deg');b.style.setProperty('--tail','18%')
+}
 function hud(){
  const live=phase==='ready',gone=remaining===0;
  $('title').hidden=$('controls').hidden=$('status').hidden=gone;
  $('cta').hidden=!live;$('send').disabled=!live;
  if(live){fuseFit();fuseUI()}
  $('amount').textContent=failed&&['smash','done'].includes(phase)?'0.0':pct(remaining);
- const taunt=phase==='rest'&&!gone;
- $('remark').hidden=!taunt;$('remark').textContent=taunt?t('taunt'):'';
- if(taunt)tease();
+ const taunt=phase==='rest'&&!gone,punch=phase==='done'&&failed&&passed>0&&shards.length>0;
+ $('remark').hidden=!(taunt||punch);$('remark').textContent=taunt?t('taunt'):punch?t('punch'):'';
+ $('remark').classList.toggle('late',punch);
+ if(taunt)tease();else if(punch)rubbleLine();
  const end=phase==='done'&&failed;
  $('ending').hidden=!end;
  if(end)$('tally').textContent=passed===1?t('tallyOne'):t('tally',passed);
  $('lastLine').hidden=!(phase==='done'&&gone);
  $('pause').disabled=phase==='done'||gone;
 }
-function scoff(){
+function scoff(d=0){
  // One short puff through the nose and the hiss of the breath after it.
- sound(850,420,.05,.42,'noise',0,.9,.002);
- sound(5400,3600,.15,.26,'noise',.035,1.6,.004);
- sound(190,150,.07,.1,'triangle')
+ sound(850,420,.05,.42,'noise',d,.9,.002);
+ sound(5400,3600,.15,.26,'noise',d+.035,1.6,.004);
+ sound(190,150,.07,.1,'triangle',d)
 }
 function resize(){
  if(grab)release();
@@ -1558,7 +1570,7 @@ function resize(){
   c.width=round(W*dpr);c.height=round(H*dpr);g.setTransform(dpr,0,0,dpr,0,0);g.lineJoin=g.lineCap='round'
  }
  baseS=min(W/93,(wide?.60:portrait?(H<650?.516:.532):.603)*H/117);
- rasterSize();backcloth();framing();if(phase==='rest')tease();fuseFit();fuseUI();render()
+ rasterSize();backcloth();framing();if(phase==='rest')tease();else if(phase==='done'&&!$('remark').hidden)rubbleLine();fuseFit();fuseUI();render()
 }
 function framing(){
  if(piece&&!fall&&abs(piece.scale-rasScale)>.02)rasterSize();
@@ -1577,8 +1589,8 @@ function framing(){
   if((phase==='smash'||phase==='done')&&shards.length){
    let lo=Infinity,hi=-Infinity;
    for(const b of shards){const h=dot(camR,b.p);lo=min(lo,h-b.r);hi=max(hi,h+b.r)}
-   const k=ease(sat(elapsed/.8)),fit=min(S,W*.86/max(1,hi-lo));
-   S=mix(S,fit,k);x=mix(x,W*.5-S*(lo+hi)*.5,k)
+   const cx=wide?.37:.5,k=ease(sat(elapsed/.8)),fit=min(S,W*(wide?.6:.86)/max(1,hi-lo));
+   S=mix(S,fit,k);x=mix(x,W*cx-S*(lo+hi)*.5,k)
   }
  }
  groundX=x;groundY=y;camera()
@@ -1797,7 +1809,7 @@ function advance(dt){
   if(elapsed>=fall.duration+.036){fracture();hud()}
  }else if(phase==='smash'){
   rigidStep(dt);
-  if(elapsed>=1.14){phase='done';hud()}
+  if(elapsed>=1.14){phase='done';if(failed&&passed>0)scoff(.45);hud()}
  }else if(phase==='rest'&&elapsed>1.2){
   level++;predict();aim(level>=8?yaw:route.yaw,.131,.55);phase='turn';elapsed=0;rerender=true;hud()
  }
