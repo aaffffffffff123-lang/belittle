@@ -512,7 +512,7 @@ function remesh(){
 // The solid and all the points on its surface share one rigid transform.
 let pp,rw,rh,rx,ry,zbuf,rgba,rerender=true,remake=true;
 // Rasters: a light one while anything moves, a sharp one once the figure settles, a wide one for falls.
-let ras=null,shown=null,sharpDue=false,drawnAt=0,rasScale=0;
+let ras=null,shown=null,sharpDue=false,drawnAt=0,rasScale=0,views=0;
 const zoneAt=new Float32Array(N),zoneGen=new Uint32Array(N),zoneWho=new Uint8Array(N);let zoneStamp=1,zoneOf=null;
 // Seconds left before the pass comes by itself.
 let fuse=0,fuseMax=0,fuseLive=false,fuseTick=0;
@@ -547,7 +547,7 @@ function camera(){
 }
 function raster(p,uw,uh){
  const w=ceil(p*uw),h=ceil(p*uh),tex=canvas(w,h),stamp=tex.getContext('2d'),frame=stamp.createImageData(w,h);
- return {pp:p,rw:w,rh:h,rx:w*.5,ry:h*.5,tex,stamp,frame,rgba:frame.data,zbuf:new Float32Array(w*h)}
+ return {pp:p,rw:w,rh:h,rx:w*.5,ry:h*.5,tex,stamp,frame,rgba:frame.data,px:new Uint32Array(frame.data.buffer),zbuf:new Float32Array(w*h)}
 }
 function rasterSize(){
  const k=piece?.scale||1,sharp=clamp(baseS*k*dpr*.85,3,9.5);
@@ -718,7 +718,7 @@ function drawMesh(r){
    if(flash){rgba[q]+=(255-rgba[q])*flash;rgba[q+1]+=(252-rgba[q+1])*flash;rgba[q+2]+=(240-rgba[q+2])*flash}
   }
  }
- r.stamp.putImageData(r.frame,0,0);shown=r;drawnAt=now;rerender=false
+ r.stamp.putImageData(r.frame,0,0);shown=r;drawnAt=now;views++;rerender=false
 }
 function atPixel(id,q,map){return unproject((id%q.rw-q.rx)/q.pp,(q.ry-floor(id/q.rw))/q.pp,map[id])}
 function pick(sx,sy,q,map,margin=0){
@@ -910,7 +910,7 @@ function fitPiece(){
 const FINAL=20,KINDS=['ball','shot','saw','curve'],UNLOCK=[0,3,6,9],MARGIN=1;
 const scale=(p,k)=>v(p.x*k,p.y*k,p.z*k);
 let kinds=[];
-const mover=p=>({arc:false,blade:false,pellet:false,o:v(),d:v(),n:v(),m:v(),C:v(),a:v(),b:v(),k:v(),rho:1,span:0,r:1,h:0,lag:0,part:0,...p});
+const mover=p=>({arc:false,blade:false,pellet:false,o:v(),d:v(),n:v(),m:v(),C:v(),a:v(),b:v(),k:v(),rho:1,span:0,r:1,h:0,lag:0,part:0,from:-Infinity,to:Infinity,...p});
 function frame(phi,slope){
  const a=phi*rad,b=slope*rad;
  return {n:v(sin(a),0,cos(a)),axis:v(cos(a)*cos(b),sin(b),-sin(a)*cos(b)),perp:v(-cos(a)*sin(b),cos(b),sin(a)*sin(b))}
@@ -1216,8 +1216,60 @@ function strike(R,grow=0){
  return best
 }
 const world=p=>space(add(p,piece.shift));
-function lane(at,s0,s1,w,glow){
- // A glowing track along the projected path, drawn behind the figure.
+// Whatever flies or bursts is painted flat over the picture of the body. A lid holds the parts of the body that stand nearer to the
+// eye than the thing just painted, pixel by pixel. Laid back on top, it puts a pass on the far side behind the body, and one in a
+// groove shows only through the groove. The two outermost pixels of a lid stay clear, so nothing bleeds in along its edge.
+function lidFor(q,old){
+ if(old&&old.w>=q.rw+4&&old.h>=q.rh+4)return old;
+ const w=max(q.rw+4,old?.w||0),h=max(q.rh+4,old?.h||0),tex=canvas(w,h),stamp=tex.getContext('2d'),frame=stamp.createImageData(w,h);
+ return {w,h,tex,stamp,frame,px:new Uint32Array(frame.data.buffer),of:-1,x:0,y:0,rw:0,rh:0}
+}
+function lay(l,c=ctx){
+ if(!l.rw)return;
+ const {pp,rx,ry}=shown,k=S/pp,a=c.globalAlpha;
+ c.globalAlpha=1;c.drawImage(l.tex,1,1,l.rw+2,l.rh+2,OX+k*(l.x-1-rx),OY+k*(l.y-1-ry),k*(l.rw+2),k*(l.rh+2));c.globalAlpha=a
+}
+function fence(l,x,y,w,h){
+ // The window of the raster a lid covers, with a clear border round it.
+ l.x=x;l.y=y;l.rw=w>0&&h>0?w:0;l.rh=h;
+ if(l.rw)for(const [a,b,c,d] of [[0,0,w+4,2],[0,h+2,w+4,2],[0,2,2,h],[w+2,2,2,h]])for(let j=b;j<b+d;j++)l.px.fill(0,j*l.w+a,j*l.w+a+c)
+}
+let lid=null;
+// p: where it was painted (z: how near). far: how wide the paint goes round p and round t, the end of its tail.
+// r: the radius of the ball at p. m, h: the face and half the thickness of a blade.
+function nearer(p,far,t=p,r=0,m=null,h=0){
+ const q=shown,k=q.pp,e=k/S,near=p.z-dot(camV,offset),pad=far*k+2,l=lid=lidFor(q,lid);
+ const ax=q.rx+(p.x-OX)*e,ay=q.ry+(p.y-OY)*e,tx=(t.x-p.x)*e,ty=(t.y-p.y)*e,tz=t.z-p.z,long=tx*tx+ty*ty;
+ const x0=max(0,floor(ax+min(0,tx)-pad)),x1=min(q.rw,ceil(ax+max(0,tx)+pad)),y0=max(0,floor(ay+min(0,ty)-pad)),y1=min(q.rh,ceil(ay+max(0,ty)+pad));
+ fence(l,x0,y0,x1-x0,y1-y0);if(!l.rw)return null;
+ let gx=long>1?tz*tx/long:0,gy=long>1?tz*ty/long:0,g=0;
+ const lo=min(0,tz),hi=max(0,tz),R=r*r*k*k;
+ if(m){const z=dot(camV,m),f=1/(z<0?min(z,-.001):max(z,.001));gx=-dot(camR,m)*f/k;gy=dot(camU,m)*f/k;g=h*abs(f)}
+ const {px,zbuf}=q,to=l.px;let any=false;
+ for(let y=y0,j=2*l.w+2;y<y1;y++,j+=l.w){
+  const dy=y-ay;
+  for(let x=x0,i=j,n=y*q.rw+x0;x<x1;x++,i++,n++){
+   const d=zbuf[n];to[i]=0;
+   if(d<-400)continue;
+   const dx=x-ax,b=R-dx*dx-dy*dy;
+   let z=0;
+   if(b>0){z=sqrt(b)/k;if(m)z=min(z,g+gx*dx+gy*dy)}
+   else if(!m){z=gx*dx+gy*dy;z=z<lo?lo:z>hi?hi:z}
+   if(d>near+z){to[i]=px[n];any=true}
+  }
+ }
+ if(!any)return null;
+ l.stamp.putImageData(l.frame,0,0,0,0,l.rw+4,l.rh+4);return l
+}
+function cover(...a){const l=nearer(...a);if(l)lay(l)}
+// Is the body in front of this point?
+function behind(p){
+ if(!remaining||!shown||phase==='smash'||phase==='done')return false;
+ const q=shown,a=space(p),x=round(q.rx+(a.x-OX)*q.pp/S),y=round(q.ry+(a.y-OY)*q.pp/S);
+ return x>=0&&y>=0&&x<q.rw&&y<q.rh&&q.zbuf[x+y*q.rw]+dot(camV,offset)>a.z+2.2
+}
+function lane(at,s0,s1,w,glow,between){
+ // A glowing track along the projected path. between: puts the figure back over the glow before the line down its middle is drawn.
  const n=26,P=[],N=[];
  for(let i=0;i<=n;i++)P.push(at(mix(s0,s1,i/n)));
  for(let i=0;i<=n;i++){const a=P[max(0,i-1)],b=P[min(n,i+1)],dx=b.x-a.x,dy=b.y-a.y,l=hypot(dx,dy)||1;N.push([-dy/l,dx/l])}
@@ -1231,6 +1283,7 @@ function lane(at,s0,s1,w,glow){
   const a=at(s),b=at(s+len),o=N[clamp(round((s-s0)/length*n),0,n)];
   line(ctx,[a.x+o[0]*off,a.y+o[1]*off,b.x+o[0]*off,b.y+o[1]*off],i%4===0?'#fff5c999':'#ffad6b89',S*(.13+seeded()*.45))
  }
+ between();
  const px=hypot(P[n].x-P[0].x,P[n].y-P[0].y)/length;
  ctx.setLineDash([max(4,4.5*px),max(5,3.6*px)]);ctx.lineDashOffset=-now*10*px;
  trace(0);ctx.strokeStyle=gradient(ctx,P[0].x,P[0].y,P[n].x,P[n].y,['#ff623600','#ff8657','#ffd498','#ffbb79aa','#e9511900']);
@@ -1248,9 +1301,49 @@ function chevrons(at,glow){
  }
  ctx.restore()
 }
+// The body laid back over a lane: all of it where the body is nearer, less than half where the lane passes in front of it.
+// Laid twice, over the glow and again over the arrows, it leaves the glow faint and the arrows plain on the lane's own side of the
+// body, and what there is to carve stays in sight. Worked out once per drawing of the body.
+const veils=[],VEIL=.42;let laneZ=null;
+function unveil(part,at,s0,s1,w,n){
+ const q=shown,k=q.pp,e=k/S,u=veils[part]=lidFor(q,veils[part]);
+ if(u.of!==views){
+  u.of=views;
+  const o=dot(camV,offset),R=w*k,T=[];
+  for(let j=0;j<=n;j++){const p=at(mix(s0,s1,j/n));T.push([q.rx+(p.x-OX)*e,q.ry+(p.y-OY)*e,p.z-o])}
+  const X=T.map(p=>p[0]),Y=T.map(p=>p[1]);
+  const x0=max(0,floor(min(...X)-R)),x1=min(q.rw,ceil(max(...X)+R)),y0=max(0,floor(min(...Y)-R)),y1=min(q.rh,ceil(max(...Y)+R));
+  fence(u,x0,y0,x1-x0,y1-y0);
+  if(u.rw){
+   // How near the lane comes at each pixel of the body it crosses. A bent one can cross the same pixel twice; the nearer pass counts.
+   const {zbuf,px}=q,to=u.px;
+   if(!laneZ||laneZ.length<zbuf.length)laneZ=new Float32Array(zbuf.length);
+   for(let y=y0;y<y1;y++)laneZ.fill(-999,y*q.rw+x0,y*q.rw+x1);
+   for(let j=0;j<n;j++){
+    const [ax,ay,az]=T[j],tx=T[j+1][0]-ax,ty=T[j+1][1]-ay,tz=T[j+1][2]-az,l=sqrt(tx*tx+ty*ty)||1,c=tx/l,s=ty/l;
+    const top=max(y0,floor(ay+min(0,ty)-R)),end=min(y1,ceil(ay+max(0,ty)+R));
+    for(let y=top;y<end;y++){
+     const dy=y-ay;let xa=ax+min(0,tx)-R,xb=ax+max(0,tx)+R;
+     if(abs(s)>.02){const m=ax+dy*c/s,d=R/abs(s);xa=max(xa,m-d);xb=min(xb,m+d)}else if(abs(dy*c)>R)continue;
+     for(let x=max(x0,ceil(xa)),z=min(x1-1,floor(xb)),i=y*q.rw+x;x<=z;x++,i++){
+      if(zbuf[i]<-400)continue;
+      const f=((x-ax)*c+dy*s)/l,d=az+(f<0?0:f>1?1:f)*tz;if(d>laneZ[i])laneZ[i]=d
+     }
+    }
+   }
+   for(let y=y0,j=2*u.w+2;y<y1;y++,j+=u.w)for(let x=x0,i=y*q.rw+x0,c=j;x<x1;x++,i++,c++){
+    // Eased over a few units, or the glow would leave a hard outline wherever the body bulges through it.
+    const z=laneZ[i],d=(zbuf[i]-z)/10+.5;
+    to[c]=z<-900?0:d>=1?px[i]:(px[i]&0xffffff|round(255*(VEIL+(1-VEIL)*(d>0?d:0)))<<24)>>>0
+   }
+   u.stamp.putImageData(u.frame,0,0,0,0,u.rw+4,u.rh+4)
+  }
+ }
+ lay(u)
+}
 function warning(){
- const glow=.76+.16*sin(now*4.1),beat=1+.09*sin(now*4.1),list=route.movers;
- for(const p of [0,1]){
+ const glow=.76+.16*sin(now*4.1),beat=1+.09*sin(now*4.1),list=route.movers,near=p=>{const M=list.find(m=>(m.part||0)===p);return M?world(moverAt(M,0)).z:0};
+ for(const p of [0,1].sort((a,b)=>near(a)-near(b))){
   const part=list.filter(m=>(m.part||0)===p);if(!part.length)continue;
   const M=part[0],L=M.arc?M.span*M.rho:0;
   let at,w;
@@ -1264,8 +1357,8 @@ function warning(){
    const lip=M.blade?scale(M.n,-M.r):v();
    at=s=>world(add(moverAt(M,s),lip));w=M.blade?M.h+MARGIN:M.r
   }
-  lane(at,-84-L,50+L,S*w*beat,glow*(route.parts?.length>1?.8:1));
-  chevrons(at,glow)
+  lane(at,-84-L,50+L,S*w*beat,glow*(route.parts?.length>1?.8:1),()=>unveil(p,at,-84-L,50+L,max(1.2*w,4.6)+1,L?14:1));
+  chevrons(at,glow);lay(veils[p])
  }
 }
 function flame(a,b,r,cols){
@@ -1282,15 +1375,14 @@ function ironBall(a,r){
  oval(ctx,a.x,a.y,r,r,g);ctx.lineWidth=min(S*.42,r*.14);ctx.strokeStyle='#ffcc70';ctx.stroke();
  oval(ctx,a.x-r*.29,a.y-r*.48,r*.19,r*.09,'#fffad1',-.58)
 }
-function spinBall(a,r){
+function spinBall(a,r,ctx){
  // Dark violet with a pale seam that turns over as it swerves.
- halo(ctx,a.x,a.y,r*1.9,'#a18fffb0');
- const g=ctx.createRadialGradient(a.x-r*.34,a.y-r*.43,0,a.x,a.y,r);
+ const g=ctx.createRadialGradient(a.x-r*.34,a.y-r*.43,0,a.x,a.y,r),show=ctx.globalAlpha;
  for(const [i,c] of [[0,'#f6f3ff'],[.14,'#958ccd'],[.3,'#4e4796'],[.7,'#241f52'],[.92,'#16123c'],[1,'#a998ff']])g.addColorStop(i,c);
  oval(ctx,a.x,a.y,r,r,g);
  ctx.save();ctx.beginPath();ctx.arc(a.x,a.y,r*.97,0,tau);ctx.clip();
  ctx.strokeStyle='#fff6e6';ctx.lineWidth=r*.13;
- for(const k of [0,1.9]){const c=cos(now*15+k);ctx.beginPath();ctx.ellipse(a.x,a.y,max(.5,r*abs(c)),r,.55,0,tau);ctx.globalAlpha=.35+.65*abs(c);ctx.stroke()}
+ for(const k of [0,1.9]){const c=cos(now*15+k);ctx.beginPath();ctx.ellipse(a.x,a.y,max(.5,r*abs(c)),r,.55,0,tau);ctx.globalAlpha=show*(.35+.65*abs(c));ctx.stroke()}
  ctx.restore();
  oval(ctx,a.x-r*.29,a.y-r*.48,r*.19,r*.09,'#fffad1',-.58)
 }
@@ -1317,23 +1409,57 @@ function blade(M,c,alpha=1){
  if(open<.5){ctx.globalAlpha=alpha*(1-open*2);line(ctx,[-a,-b,a,b],'#f4f7f9',max(1.6,S*.55))}
  ctx.restore()
 }
-function sprite(M,s,c=moverAt(M,s),back=null){
- // back: where the thing was a moment ago, for the tail. By default the path behind it.
- const r=S*M.r;
+let spare=null;
+function onTop(a,size){
+ // The ball once more, over the bits of its own tail that come nearer than it, but only where the body does not hide it.
+ const r=S*size,x=a.x-r-3,y=a.y-r-3,n=ceil((2*r+6)*dpr);
+ if(!spare||spare.width<n)spare=canvas(n,n);
+ const c=spare.getContext('2d');
+ c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,spare.width,spare.height);c.setTransform(dpr,0,0,dpr,-x*dpr,-y*dpr);
+ spinBall(a,r,c);
+ const l=nearer(a,size*1.1,a,size);
+ if(l){c.globalCompositeOperation='destination-out';lay(l,c);c.globalCompositeOperation='source-over'}
+ ctx.drawImage(spare,0,0,n,n,x,y,n/dpr,n/dpr)
+}
+function sprite(list,M,s,c=moverAt(M,s),back=null,burst=null){
+ // back: where the thing was a moment ago, for the tail. By default the path behind it. burst: the flash where it struck.
+ const a=world(c),show=back?1:ease(min(s-M.from,M.to-s)/45);if(!show)return;
+ const size=M.r*mix(a.z<world(piece.c).z?.4:1.7,1,show),r=S*size,far=size+max(size,burst?36:0);
+ const put=(z,draw)=>list.push({z,draw:()=>{ctx.globalAlpha=show;draw();ctx.globalAlpha=1}});
  if(M.blade){
-  for(const k of [2,1])blade(M,back?add(c,sub(back,c),k*.5):moverAt(M,s-k*9),.16*k);
-  blade(M,c);return
+  for(const k of [2,1,0]){
+   const p=k?back?add(c,sub(back,c),k*.5):moverAt(M,s-k*9):c,q=world(p);
+   put(a.z-k*.01,()=>{blade(M,p,show*(k?.16*k:1));if(!k)burst?.();cover(q,k||!burst?M.r*1.15:far,q,M.r*1.1,M.m,M.h)})
+  }
+  return
  }
- const a=world(c);
+ const ball=()=>{halo(ctx,a.x,a.y,r*1.9,'#a18fffb0');spinBall(a,r,ctx)};
  if(M.arc&&!back){
   const P=[];for(let i=0;i<=10;i++)P.push(world(moverAt(M,s-i*6.5)));
-  ctx.save();ctx.lineCap='round';
-  for(let i=0;i<10;i++){const f=1-i/10;ctx.globalAlpha=.8*f;line(ctx,[P[i].x,P[i].y,P[i+1].x,P[i+1].y],i<3?'#ece6ff':'#8b78ff',r*(.25+1.35*f))}
-  ctx.restore()
- }else flame(a,world(back||add(c,M.d,M.pellet?-30:-64)),r,M.arc?VIOLET:FIRE);
- if(M.arc)spinBall(a,r);else ironBall(a,r)
+  let top=-Infinity;
+  // Two links of the tail at a time: near enough straight to be hidden together.
+  for(let i=0;i<10;i+=2){
+   const p=P[i],m=P[i+1],q=P[i+2],w=j=>.25+1.35*(1-j/10);
+   put(m.z,()=>{
+    ctx.save();ctx.lineCap='round';
+    for(let j=i;j<i+2;j++){ctx.globalAlpha=.8*(1-j/10)*show;line(ctx,[P[j].x,P[j].y,P[j+1].x,P[j+1].y],j<3?'#ece6ff':'#8b78ff',r*w(j))}
+    ctx.restore();cover(p,size*w(i)*.5,q)
+   });
+   if(m.z>a.z+size&&min(...[p,m,q].map(e=>hypot(e.x-a.x,e.y-a.y)))<r*(1+w(i)*.5)+S*3.3)top=max(top,m.z)
+  }
+  // Its own nearest bits of tail stay under the ball.
+  put(a.z+size,()=>{ball();burst?.();cover(a,far,a,size)});
+  if(top>-Infinity)put(top+.01,()=>{onTop(a,size);if(burst){burst();cover(a,far,a,size)}});
+  return
+ }
+ const t=world(back||add(c,M.d,M.pellet?-30:-64));
+ put(a.z,()=>{
+  flame(a,t,r,M.arc?VIOLET:FIRE);
+  if(M.arc)ball();else ironBall(a,r);
+  burst?.();cover(a,far,t,size)
+ })
 }
-function drawAttack(){
+function drawAttack(list){
  const R=route;
  if(!remaining&&R.giant){
   // Keep the same heading. Frame the final pass around the last chip's empty spot.
@@ -1346,21 +1472,21 @@ function drawAttack(){
  const struck=phase==='hit'||phase==='fall';
  R.movers.forEach((M,i)=>{
   if(struck&&i===shot.mover){
-   if(phase==='hit'){sprite(M,shot.t-M.lag);return}
+   if(phase==='hit'){sprite(list,M,shot.t-M.lag,undefined,null,()=>impact(toWorld(fall.contact),elapsed/.14));return}
    const B=shot.bounce;if(!B)return;
    // After the hit it glances off the surface it struck and drops away.
    const at=t=>sub(add(add(B.p,B.d,B.speed*t),v(0,-140*t*t,0)),piece.shift),c=at(elapsed),q=world(c),r=S*M.r;
    if(q.x<-2*r||q.x>W+2*r||q.y<-2*r||q.y>H+2*r)return;
-   sprite(M,0,c,at(max(0,elapsed-.09)));return
+   sprite(list,M,0,c,at(max(0,elapsed-.09)));return
   }
   // The rest fly on past.
   const s=(struck?shot.t+(now-shot.hitAt)*326:shot.at)-M.lag;
-  if(s>-R.lead-80)sprite(M,s)
+  sprite(list,M,s)
  })
 }
 function whoosh(){
  (route.giant?['ball']:route.parts).forEach((kind,p)=>{
-  const list=route.movers.filter(m=>(m.part||0)===p),d=p?list[0].lag/326:0;
+  const list=route.movers.filter(m=>(m.part||0)===p),d=(p?list[0].lag/326:0)+(shot.wait||0);
   if(kind==='shot'){
    sound(1500,240,.16,.6,'noise',d,.7,.002);sound(190,60,.22,.42,'triangle',d);
    for(let i=0;i<list.length;i++)sound(rand(3000,4600),rand(1500,2300),.34,.08,'noise',d+.03+i*.035,8)
@@ -1383,7 +1509,7 @@ function dust(p,n,id,violent=false){
   chips.push(c)
  }
  if(chips.length>188)chips.splice(0,chips.length-188);
- if(powder.length<48)powder.push({p,d:v(rand(-16,16),rand(5,31),rand(-17,17)),r:rand(3,8),age:0})
+ if(powder.length<48)powder.push({p,o:p,d:v(rand(-16,16),rand(5,31),rand(-17,17)),r:rand(3,8),age:0})
 }
 function particleStep(dt){
  for(let b of chips){
@@ -1393,18 +1519,21 @@ function particleStep(dt){
  for(let b of powder){b.age+=dt;b.p=add(b.p,b.d,dt)}
  chips=chips.filter(b=>b.age<1.58);powder=powder.filter(b=>b.age<.57)
 }
-function paintDust(){
- for(let b of powder){
-  const p=space(b.p),r=b.r*S*(.8+b.age*2.8);ctx.globalAlpha=(1-b.age/.57)*.39;halo(ctx,p.x,p.y,r,'#ffedbd')
- }
- for(let b of chips){
-  let q=space(b.p),r=S*b.r;
-  ctx.globalAlpha=sat((1.58-b.age)/.41);ctx.save();ctx.translate(q.x,q.y);ctx.rotate(b.a);
-  poly(ctx,[-r,0,r*.31,-r*.65,r,r*.34,-r*.3,r*.49],'rgb('+colors[b.id]+')');
-  poly(ctx,[-r,0,r,r*.34,-r*.3,r*.49],'#69473488');ctx.restore()
- }
- ctx.globalAlpha=1
+function puff(b){
+ const p=space(b.p),r=b.r*S*(.8+b.age*2.8);ctx.globalAlpha=(1-b.age/.57)*.39;halo(ctx,p.x,p.y,r,'#ffedbd');ctx.globalAlpha=1
 }
+function crumb(b){
+ let q=space(b.p),r=S*b.r;
+ ctx.globalAlpha=sat((1.58-b.age)/.41);ctx.save();ctx.translate(q.x,q.y);ctx.rotate(b.a);
+ poly(ctx,[-r,0,r*.31,-r*.65,r,r*.34,-r*.3,r*.49],'rgb('+colors[b.id]+')');
+ poly(ctx,[-r,0,r,r*.34,-r*.3,r*.49],'#69473488');ctx.restore();ctx.globalAlpha=1
+}
+// Crumbs and puffs: the ones the body hides go under it, the others into the list of what is drawn over it.
+function dustBehind(list){
+ for(const [set,draw] of [[powder,puff],[chips,crumb]])for(const b of set)if(behind(b.o||b.p))draw(b);else list.push({z:dot(camV,b.p),draw:()=>draw(b)})
+}
+// The farthest first, so that each thing is hidden by whatever is nearer.
+function paint(list){list.sort((a,b)=>a.z-b.z);for(const o of list)o.draw()}
 // An off-centre pass both tips the body about its support and twists it.
 // Resolve this before projecting anything into the camera.
 function response(travel,center,contact){
@@ -1428,7 +1557,7 @@ function beginFall(contact,base=null){
   if(piece.size>12){
    // Leave a mark where it struck, then send it off the surface it hit.
    const out=M.blade?M.n:norm(sub(center,contact));
-   if(M.blade)cutBall(add(contact,out,.8),3.6);else cutBall(add(contact,out,M.r*.32),M.r*.56);
+   if(M.blade)cutBall(add(contact,out,.8),3.6);else{const r=min(M.r,24);cutBall(add(contact,out,r*.32),r*.56)}
    if(remake){remesh();remake=false}
    const bounce=add(go,out,-2*dot(go,out));
    shot.bounce={p:add(center,piece.shift),d:norm(add(add(add(v(),bounce,.85),out,.35),v(0,.4,0))),speed:230}
@@ -1533,27 +1662,28 @@ function rigidStep(dt){
  }
 }
 const chipfaces=[[0,2,4],[4,2,1],[1,2,5],[5,2,0],[4,3,0],[1,3,4],[5,3,1],[0,3,5]];
-function broken(){
+function broken(list){
  for(const b of shards){
-  b.z=dot(camV,b.p);let q=space(v(b.p.x,0,b.p.z));
+  const q=space(v(b.p.x,0,b.p.z));
   oval(ctx,q.x,q.y,b.r*S*1.22,b.r*S*.38,'#1226203b')
  }
- shards.sort((a,b)=>a.z-b.z);
- for(const b of shards){
-  const t=b.ti+b.a*.69,s=sin(t),c=cos(t),u=sin(b.a),h=cos(b.a);
-  const coords=b.shape.map(a=>{
-   const x=a.x*c+a.z*s,z=-a.x*s+a.z*c;
-   return space(add(b.p,v(x,a.y*h-z*u,z*h+a.y*u)))
-  });
-  for(let i=0;i<8;i++){
-   const [j,k,l]=chipfaces[i],p=coords[j],q=coords[k],r=coords[l];
-   const X=q.x-p.x,Y=q.y-p.y,Z=(q.z-p.z)*S,L=r.x-p.x,M=r.y-p.y,N=(r.z-p.z)*S;
-   const nz=Y*L-X*M;if(nz<=0)continue;
-   const nx=Z*M-Y*N,ny=X*N-Z*L;
-   const light=clamp(.75+.36*(.65*nz-.36*nx-.7*ny)/hypot(nx,ny,nz),.42,1.15);
-   const col=colors[i%3===1?0:b.id],tint='rgb('+col.map(x=>round(x*light)).join(',')+')';
-   poly(ctx,[p.x,p.y,q.x,q.y,r.x,r.y],tint,tint,.37)
-  }
+ for(const b of shards)list.push({z:dot(camV,b.p),draw:()=>shard(b)});
+ if(elapsed<.18){const p=toWorld(fall.ground);list.push({z:dot(camV,p)+9,draw:()=>impact(p,elapsed/.18)})}
+}
+function shard(b){
+ const t=b.ti+b.a*.69,s=sin(t),c=cos(t),u=sin(b.a),h=cos(b.a);
+ const coords=b.shape.map(a=>{
+  const x=a.x*c+a.z*s,z=-a.x*s+a.z*c;
+  return space(add(b.p,v(x,a.y*h-z*u,z*h+a.y*u)))
+ });
+ for(let i=0;i<8;i++){
+  const [j,k,l]=chipfaces[i],p=coords[j],q=coords[k],r=coords[l];
+  const X=q.x-p.x,Y=q.y-p.y,Z=(q.z-p.z)*S,L=r.x-p.x,M=r.y-p.y,N=(r.z-p.z)*S;
+  const nz=Y*L-X*M;if(nz<=0)continue;
+  const nx=Z*M-Y*N,ny=X*N-Z*L;
+  const light=clamp(.75+.36*(.65*nz-.36*nx-.7*ny)/hypot(nx,ny,nz),.42,1.15);
+  const col=colors[i%3===1?0:b.id],tint='rgb('+col.map(x=>round(x*light)).join(',')+')';
+  poly(ctx,[p.x,p.y,q.x,q.y,r.x,r.y],tint,tint,.37)
  }
 }
 function impact(p,f){
@@ -2017,6 +2147,24 @@ function startShot(h){
  aim(to,route.kind==='saw'?bladePitch(to):.16,.46);
  phase='windup';elapsed=0;hud()
 }
+// A pass comes in from outside the screen and leaves it, however wide the screen is. One that bends round the body, or comes nearly
+// straight at the eye, never gets out of the picture; from and to mark where it grows out of the distance or fades into it.
+function setOut(){
+ const R=route;
+ const edge=(M,k)=>{
+  const p=world(M.o),r=S*M.r*2.2,x=k*dot(camR,M.d)*S,y=-k*dot(camU,M.d)*S;
+  if(hypot(x,y)<S*.5)return 0;
+  return min(460,x>0?(W+r-p.x)/x:x<0?(p.x+r)/-x:460,y>0?(H+r-p.y)/y:y<0?(p.y+r)/-y:460)
+ };
+ let lead=R.lead,end=R.end;
+ for(const M of R.movers)if(!M.arc){lead=max(lead,edge(M,-1)-M.lag);end=max(end,edge(M,1)+M.lag)}
+ shot.at=-lead;shot.end=end;shot.wait=(lead-R.lead)/326;
+ const inside=(M,s)=>{const p=world(moverAt(M,s)),r=S*M.r*2;return p.x>-r&&p.x<W+r&&p.y>-r&&p.y<H+r};
+ for(const M of R.movers){
+  M.from=inside(M,-lead-M.lag)?-lead-M.lag:-Infinity;
+  M.to=inside(M,end-M.lag)?end-M.lag:Infinity
+ }
+}
 function bladePitch(y){
  // Tilt the view until the blade shows as a disc rather than a line.
  const m=route.movers[0].m;let best=.16,open=-1;
@@ -2053,7 +2201,7 @@ function advance(dt){
   yaw=turn.start+t*turn.delta;pitch=mix(turn.old,turn.targetPitch,t);rerender=true;
   if(t===1){
    if(phase==='windup'){
-    phase='fly';whoosh()
+    phase='fly';if(remaining){framing();setOut()}whoosh()
    }else if(phase==='gloat'){
     phase='rest';scoff();startBand(.42)
    }else phase='ready';
@@ -2133,23 +2281,24 @@ function render(){
  ctx.clearRect(0,0,W,H);
  ctx.save();
  if(shake>0&&!reduced)ctx.translate(S*rand(-1.1,1.1)*shake,S*rand(-.8,.8)*shake);
+ const over=[];
  if(!remaining){
-  if(phase==='fly')drawAttack()
+  if(phase==='fly')drawAttack(over);
+  dustBehind(over)
  }else if(fall&&['smash','done'].includes(phase)){
-  broken();
-  if(elapsed<.18)impact(toWorld(fall.ground),elapsed/.18)
+  broken(over);dustBehind(over)
  }else{
   shadow();
-  if(phase==='ready')warning();
   // Redraw lightly while anything moves; once it has been still for a moment, redraw sharply once.
   if(rerender){drawMesh(fall?ras.fall:ras.lo);sharpDue=!fall}
   else if(sharpDue&&settled()&&now-drawnAt>.25){drawMesh(ras.hi);sharpDue=false}
   const q=shown;
-  if(q)ctx.drawImage(q.tex,OX-S*q.rx/q.pp,OY-S*q.ry/q.pp,q.rw*S/q.pp,q.rh*S/q.pp);
-  if(shot&&(phase==='fly'||phase==='hit'||phase==='fall'&&elapsed<.7))drawAttack();
-  if(phase==='hit')impact(toWorld(fall.contact),elapsed/.14);
+  dustBehind(over);
+  ctx.drawImage(q.tex,OX-S*q.rx/q.pp,OY-S*q.ry/q.pp,q.rw*S/q.pp,q.rh*S/q.pp);
+  if(phase==='ready')warning();
+  if(shot&&(phase==='fly'||phase==='hit'||phase==='fall'&&elapsed<.7))drawAttack(over)
  }
- paintDust();
+ paint(over);
  ctx.restore()
 }
 function loop(t){
